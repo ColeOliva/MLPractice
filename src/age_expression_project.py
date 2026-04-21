@@ -285,6 +285,8 @@ def build_elastic_net_pipeline() -> Pipeline:
     return Pipeline(
         steps=[
             ("imputer", SimpleImputer(strategy="median")),
+            ("var", VarianceThreshold()),
+            ("kbest", SelectKBest(score_func=f_classif, k=1500)),
             ("scaler", StandardScaler()),
             (
                 "clf",
@@ -294,6 +296,7 @@ def build_elastic_net_pipeline() -> Pipeline:
                     max_iter=10000,
                     random_state=SEED,
                     l1_ratio=0.5,
+                    tol=0.01,
                 ),
             ),
         ]
@@ -327,12 +330,12 @@ def evaluate_model(name: str, model: Pipeline, x_train: pd.DataFrame, y_train: p
         y_train,
         cv=cv,
         scoring={"roc_auc": "roc_auc", "average_precision": "average_precision", "f1": "f1", "balanced_accuracy": "balanced_accuracy"},
-        n_jobs=1,
+        n_jobs=-1,
     )
 
     if isinstance(model.named_steps.get("clf"), LogisticRegression):
         param_grid = {"clf__C": [0.01, 0.1, 1.0, 3.0, 10.0], "clf__l1_ratio": [0.1, 0.5, 0.9]}
-        search = GridSearchCV(model, param_grid=param_grid, cv=cv, scoring="roc_auc", n_jobs=1)
+        search = GridSearchCV(model, param_grid=param_grid, cv=cv, scoring="roc_auc", n_jobs=-1)
         search.fit(x_train, y_train)
         best_model = search.best_estimator_
     else:
@@ -396,9 +399,15 @@ def save_curve_plot(y_true: pd.Series, probabilities: np.ndarray, output_path: P
 def save_elastic_net_importance(model: Pipeline, feature_names: pd.Index, output_path: Path) -> None:
     clf = model.named_steps["clf"]
     coefs = clf.coef_.ravel()
+    features = feature_names
+    if "var" in model.named_steps:
+        features = features[model.named_steps["var"].get_support()]
+    if "kbest" in model.named_steps:
+        features = features[model.named_steps["kbest"].get_support()]
+        
     importance = pd.DataFrame(
         {
-            "gene": feature_names,
+            "gene": features,
             "coefficient": coefs,
             "abs_coefficient": np.abs(coefs),
         }
@@ -407,12 +416,16 @@ def save_elastic_net_importance(model: Pipeline, feature_names: pd.Index, output
 
 
 def save_tree_importance(model: Pipeline, feature_names: pd.Index, output_path: Path) -> None:
-    selected_mask = model.named_steps["kbest"].get_support()
-    selected_features = feature_names[selected_mask]
+    features = feature_names
+    if "var" in model.named_steps:
+        features = features[model.named_steps["var"].get_support()]
+    if "kbest" in model.named_steps:
+        features = features[model.named_steps["kbest"].get_support()]
+        
     importances = model.named_steps["clf"].feature_importances_
     feature_table = pd.DataFrame(
         {
-            "gene": selected_features,
+            "gene": features,
             "importance": importances,
         }
     ).sort_values("importance", ascending=False)
